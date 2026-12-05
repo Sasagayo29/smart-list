@@ -428,3 +428,121 @@
   border-color: rgba(245, 158, 11, 0.4);
   color: #f59e0b;
 }
+
+/* =========================================
+   AUTOCOMPLETE E HISTÓRICO DE PREÇOS
+   ========================================= */
+.autocomplete-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin-top: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 30;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.autocomplete-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.65rem 0.9rem;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  transition: background-color 0.2s ease;
+}
+
+.autocomplete-item:last-child { border-bottom: none; }
+.autocomplete-item:hover { background: rgba(14, 165, 233, 0.12); }
+
+.autocomplete-name {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.autocomplete-meta {
+  font-size: 0.78rem;
+  color: var(--primary-color);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.price-history-badge {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.6rem 0.85rem;
+  border-radius: 10px;
+  margin-top: -0.75rem;
+  margin-bottom: 1.25rem;
+  border: 1px solid var(--border-color);
+  background: rgba(14, 165, 233, 0.1);
+  color: var(--primary-color);
+}
+
+.price-history-badge.cheaper {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--success);
+}
+
+.price-history-badge.pricier {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: var(--danger);
+}
+
+.select-secao {
+  width: 100%;
+  padding: 0.85rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  font-size: 0.95rem;
+  outline: none;
+}
+
+.select-secao:focus {
+  border-color: var(--primary-color);
+}
+
+/* =========================================
+   CABEÇALHOS DE CORREDOR / SEÇÃO
+   ========================================= */
+.secao-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45rem 0.25rem;
+  margin-top: 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  border-bottom: 1px solid rgba(51, 65, 85, 0.5);
+}
+
+.secao-header:first-child { margin-top: 0; }
+
+.secao-header.comprados {
+  color: var(--success);
+  margin-top: 1.25rem;
+  border-bottom-color: rgba(16, 185, 129, 0.25);
+}
+
+.secao-count {
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 0.72rem;
+}

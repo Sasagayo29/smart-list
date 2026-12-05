@@ -1,11 +1,32 @@
 import { db, generateUUID } from './db.js';
 import { supabase } from './supabase.js';
 import { mostrarToast, confirmarAcao } from './utils.js';
+import {
+  formatarPayloadLista,
+  formatarPayloadItem,
+  processarFilaOffline,
+  sincronizarItemSilencioso,
+  excluirItemComSync,
+  iniciarListenerOnline,
+  assinarRealtimeLista
+} from './sync.js';
 import * as XLSX from 'xlsx';
 
 const urlParams = new URLSearchParams(window.location.search);
 const listaId = urlParams.get('id');
 if (!listaId) window.location.href = '/';
+
+const SECOES_MERCADO = [
+  { id: 'hortifruti', nome: '🥬 Hortifruti' },
+  { id: 'acougue', nome: '🥩 Açougue / Peixaria' },
+  { id: 'frios', nome: '🧀 Frios e Laticínios' },
+  { id: 'padaria', nome: '🥖 Padaria' },
+  { id: 'mercearia', nome: '🛒 Mercearia' },
+  { id: 'bebidas', nome: '🥤 Bebidas' },
+  { id: 'limpeza', nome: '🧼 Limpeza' },
+  { id: 'higiene', nome: '🪥 Higiene' },
+  { id: 'outros', nome: '📦 Outros' }
+];
 
 const nomeListaIlha = document.getElementById('nome-lista-ilha');
 const totalListaIlha = document.getElementById('total-lista-ilha');
@@ -19,18 +40,156 @@ const searchContainer = document.getElementById('search-container');
 const inputBusca = document.getElementById('input-busca');
 const modalItem = document.getElementById('modal-item');
 const tituloModalItem = modalItem.querySelector('h3');
+const autocompleteBox = document.getElementById('autocomplete-sugestoes');
+const historicoBadge = document.getElementById('historico-preco-badge');
 
 const inputs = {
   nome: document.getElementById('input-nome-item'),
   qtd: document.getElementById('input-qtd-item'),
   unidade: document.getElementById('input-unidade-item'),
-  preco: document.getElementById('input-preco-item')
+  preco: document.getElementById('input-preco-item'),
+  secao: document.getElementById('input-secao-item')
 };
 
 let itemEmEdicaoId = null;
+let historicoProdutos = new Map(); // nomeNormalizado -> { nome, preco, unidade, secao }
+
+function normalizarTexto(texto) {
+  return (texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+}
+
+function escaparHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// ==========================================
+// 1. HISTÓRICO DE PREÇOS E AUTOCOMPLETE
+// ==========================================
+async function atualizarHistoricoProdutos() {
+  const [todasListas, todosItens] = await Promise.all([
+    db.listas.toArray(),
+    db.itens.toArray()
+  ]);
+
+  const datasLista = new Map(todasListas.map(l => [l.id, new Date(l.created_at || 0).getTime()]));
+  const mapa = new Map();
+
+  // Ordena para que o registro mais recente prevaleça
+  todosItens.sort((a, b) => (datasLista.get(a.lista_id) || 0) - (datasLista.get(b.lista_id) || 0));
+
+  for (const item of todosItens) {
+    // Prioriza preços de outras listas para a comparação fazer sentido
+    if (item.lista_id === listaId && mapa.has(normalizarTexto(item.nome))) continue;
+    const preco = parseFloat(item.preco_unitario) || 0;
+    const chave = normalizarTexto(item.nome);
+    if (!chave) continue;
+
+    const existente = mapa.get(chave);
+    if (!existente || preco > 0) {
+      mapa.set(chave, {
+        nome: item.nome,
+        preco: preco > 0 ? preco : (existente?.preco || 0),
+        unidade: item.unidade || existente?.unidade || 'un',
+        secao: item.secao || existente?.secao || 'outros'
+      });
+    }
+  }
+
+  historicoProdutos = mapa;
+}
+
+function atualizarBadgeHistorico() {
+  if (!historicoBadge) return;
+  const chave = normalizarTexto(inputs.nome.value);
+  const registro = historicoProdutos.get(chave);
+
+  if (!registro || registro.preco <= 0) {
+    historicoBadge.style.display = 'none';
+    return;
+  }
+
+  const precoAtual = parseFloat(inputs.preco.value);
+  historicoBadge.className = 'price-history-badge';
+  historicoBadge.style.display = 'flex';
+
+  if (!precoAtual || isNaN(precoAtual)) {
+    historicoBadge.innerHTML = `<span class="material-symbols-rounded" style="font-size:1.1rem;">history</span> Último preço pago: R$ ${registro.preco.toFixed(2)} / ${registro.unidade}`;
+    return;
+  }
+
+  const diff = precoAtual - registro.preco;
+  if (Math.abs(diff) < 0.01) {
+    historicoBadge.innerHTML = `<span class="material-symbols-rounded" style="font-size:1.1rem;">equal</span> Mesmo preço da última compra (R$ ${registro.preco.toFixed(2)})`;
+  } else if (diff < 0) {
+    historicoBadge.classList.add('cheaper');
+    historicoBadge.innerHTML = `<span class="material-symbols-rounded" style="font-size:1.1rem;">trending_down</span> R$ ${Math.abs(diff).toFixed(2)} mais barato que antes (R$ ${registro.preco.toFixed(2)})`;
+  } else {
+    historicoBadge.classList.add('pricier');
+    historicoBadge.innerHTML = `<span class="material-symbols-rounded" style="font-size:1.1rem;">trending_up</span> R$ ${diff.toFixed(2)} mais caro que antes (R$ ${registro.preco.toFixed(2)})`;
+  }
+}
+
+function renderizarSugestoesAutocomplete(termo) {
+  if (!autocompleteBox) return;
+  const norm = normalizarTexto(termo);
+  if (norm.length < 2) {
+    autocompleteBox.style.display = 'none';
+    return;
+  }
+
+  const sugestoes = Array.from(historicoProdutos.values())
+    .filter(p => normalizarTexto(p.nome).includes(norm))
+    .slice(0, 5);
+
+  if (sugestoes.length === 0) {
+    autocompleteBox.style.display = 'none';
+    return;
+  }
+
+  autocompleteBox.innerHTML = '';
+  sugestoes.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'autocomplete-item';
+    div.innerHTML = `
+      <span class="autocomplete-name">${escaparHtml(s.nome)}</span>
+      <span class="autocomplete-meta">${s.preco > 0 ? `R$ ${s.preco.toFixed(2)}/${s.unidade}` : s.unidade}</span>
+    `;
+    div.addEventListener('click', () => {
+      inputs.nome.value = s.nome;
+      inputs.unidade.value = s.unidade;
+      if (inputs.secao) inputs.secao.value = s.secao || 'outros';
+      if (!inputs.preco.value && s.preco > 0) inputs.preco.value = s.preco.toFixed(2);
+      autocompleteBox.style.display = 'none';
+      atualizarBadgeHistorico();
+      inputs.preco.focus();
+    });
+    autocompleteBox.appendChild(div);
+  });
+
+  autocompleteBox.style.display = 'block';
+}
+
+inputs.nome.addEventListener('input', (e) => {
+  renderizarSugestoesAutocomplete(e.target.value);
+  atualizarBadgeHistorico();
+});
+
+inputs.preco.addEventListener('input', atualizarBadgeHistorico);
+
+document.addEventListener('click', (e) => {
+  if (autocompleteBox && !autocompleteBox.contains(e.target) && e.target !== inputs.nome) {
+    autocompleteBox.style.display = 'none';
+  }
+});
 
 function abrirModalItem(titulo, focarEm = 'nome') {
   tituloModalItem.textContent = titulo;
+  if (autocompleteBox) autocompleteBox.style.display = 'none';
+  atualizarBadgeHistorico();
   modalItem.style.display = 'flex';
   setTimeout(() => {
     if (focarEm === 'preco') inputs.preco.focus();
@@ -39,7 +198,7 @@ function abrirModalItem(titulo, focarEm = 'nome') {
 }
 
 // ==========================================
-// 1. NAVEGAÇÃO, ILHA DINÂMICA E DADOS BASE
+// 2. NAVEGAÇÃO, ILHA DINÂMICA E DADOS BASE
 // ==========================================
 document.getElementById('btn-voltar-nav').addEventListener('click', () => window.location.href = '/');
 document.getElementById('btn-voltar-ilha').addEventListener('click', () => window.location.href = '/');
@@ -69,13 +228,9 @@ async function carregarDados() {
       const pct = Math.min((totalPrevisto / orcamento) * 100, 100);
       islandBudgetBar.style.display = 'block';
       islandBudgetFill.style.width = `${pct}%`;
-      if (totalPrevisto > orcamento) {
-        islandBudgetFill.style.backgroundColor = 'var(--danger)';
-      } else if (pct >= 80) {
-        islandBudgetFill.style.backgroundColor = '#f59e0b';
-      } else {
-        islandBudgetFill.style.backgroundColor = 'var(--success)';
-      }
+      if (totalPrevisto > orcamento) islandBudgetFill.style.backgroundColor = 'var(--danger)';
+      else if (pct >= 80) islandBudgetFill.style.backgroundColor = '#f59e0b';
+      else islandBudgetFill.style.backgroundColor = 'var(--success)';
     } else {
       islandBudgetBar.style.display = 'none';
     }
@@ -87,13 +242,20 @@ async function carregarDados() {
     searchContainer.style.display = 'none';
     return;
   }
+
   emptyState.style.display = 'none';
   searchContainer.style.display = 'flex';
-  renderizarItens(itens);
+
+  const termoBusca = normalizarTexto(inputBusca.value);
+  const filtrados = termoBusca
+    ? itens.filter(i => normalizarTexto(i.nome).includes(termoBusca))
+    : itens;
+
+  renderizarItens(filtrados);
 }
 
 // ==========================================
-// 2. MANTER TELA ACESA (SCREEN WAKE LOCK API)
+// 3. MANTER TELA ACESA (SCREEN WAKE LOCK)
 // ==========================================
 const btnWakeLock = document.getElementById('btn-wakelock');
 let wakeLockSentinel = null;
@@ -109,11 +271,10 @@ async function ativarWakeLock(silencioso = false) {
     wakeLockAtivo = true;
     btnWakeLock?.classList.add('wakelock-active');
     if (!silencioso) mostrarToast('Tela mantida acesa para compras', 'info');
-
     wakeLockSentinel.addEventListener('release', () => {
       if (!wakeLockAtivo) btnWakeLock?.classList.remove('wakelock-active');
     });
-  } catch (err) {
+  } catch {
     wakeLockAtivo = false;
     btnWakeLock?.classList.remove('wakelock-active');
     if (!silencioso) mostrarToast('Não foi possível manter a tela acesa.', 'error');
@@ -123,7 +284,7 @@ async function ativarWakeLock(silencioso = false) {
 async function desativarWakeLock() {
   wakeLockAtivo = false;
   if (wakeLockSentinel) {
-    try { await wakeLockSentinel.release(); } catch (err) {}
+    try { await wakeLockSentinel.release(); } catch {}
     wakeLockSentinel = null;
   }
   btnWakeLock?.classList.remove('wakelock-active');
@@ -135,95 +296,126 @@ if (btnWakeLock) {
     if (wakeLockAtivo) desativarWakeLock();
     else ativarWakeLock(false);
   });
-
-  // Reativa automaticamente ao voltar para o app
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && wakeLockAtivo) {
-      ativarWakeLock(true);
-    }
+    if (document.visibilityState === 'visible' && wakeLockAtivo) ativarWakeLock(true);
   });
 }
 
 // ==========================================
-// 3. RENDERIZAÇÃO DOS ITENS
+// 4. RENDERIZAÇÃO AGRUPADA POR CORREDOR
 // ==========================================
+function criarCardItem(item) {
+  const preco = parseFloat(item.preco_unitario) || 0;
+  const subtotal = item.quantidade * preco;
+  const comprado = Boolean(item.comprado);
+  const unidade = item.unidade || 'un';
+
+  const card = document.createElement('div');
+  card.className = 'item-card';
+  card.style.display = 'flex';
+  card.style.flexDirection = 'column';
+  card.style.gap = '1rem';
+
+  card.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
+      <div style="display: flex; gap: 0.75rem; align-items: flex-start; flex: 1;">
+        <button class="btn-check" data-id="${item.id}" style="background:none; border:none; color: ${comprado ? 'var(--success)' : 'var(--text-muted)'}; cursor:pointer; padding: 0;">
+          <span class="material-symbols-rounded" style="font-size: 1.8rem;">${comprado ? 'check_circle' : 'radio_button_unchecked'}</span>
+        </button>
+        <div>
+          <h4 style="${comprado ? 'text-decoration: line-through; opacity: 0.75;' : ''} margin: 0 0 0.25rem 0;">${escaparHtml(item.nome)}</h4>
+          <span style="font-size: 0.85rem; color: var(--text-muted);">R$ ${preco.toFixed(2)} / ${escaparHtml(unidade)}</span>
+        </div>
+      </div>
+      <div class="item-subtotal" style="font-size: 1rem; ${comprado ? 'background-color: transparent; border-color: transparent;' : ''}">
+        R$ ${subtotal.toFixed(2)}
+      </div>
+    </div>
+
+    <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
+      <div class="qtd-control" style="${comprado ? 'opacity: 0.5; pointer-events: none;' : ''}">
+        <button class="btn-qtd btn-minus" data-id="${item.id}"><span class="material-symbols-rounded" style="font-size: 1.2rem;">remove</span></button>
+        <span class="qtd-value">${item.quantidade} <span style="font-size:0.7rem; color: var(--text-muted);">${escaparHtml(unidade)}</span></span>
+        <button class="btn-qtd btn-plus" data-id="${item.id}"><span class="material-symbols-rounded" style="font-size: 1.2rem;">add</span></button>
+      </div>
+
+      <div class="item-actions-group">
+        <button class="btn-action-pill edit btn-editar" data-id="${item.id}" title="Editar"><span class="material-symbols-rounded">edit</span></button>
+        <button class="btn-action-pill delete btn-excluir" data-id="${item.id}" title="Excluir"><span class="material-symbols-rounded">delete</span></button>
+      </div>
+    </div>
+  `;
+  return card;
+}
+
 function renderizarItens(itensArray) {
   itensContainer.innerHTML = '';
-  itensArray.sort((a, b) => (a.comprado === b.comprado) ? 0 : a.comprado ? 1 : -1);
 
-  itensArray.forEach(item => {
-    const preco = parseFloat(item.preco_unitario) || 0;
-    const subtotal = item.quantidade * preco;
-    const comprado = item.comprado;
-    const unidade = item.unidade || 'un';
+  const pendentes = itensArray.filter(i => !i.comprado);
+  const comprados = itensArray.filter(i => i.comprado);
 
-    const card = document.createElement('div');
-    card.className = 'item-card';
-    card.style.display = 'flex';
-    card.style.flexDirection = 'column';
-    card.style.gap = '1rem';
+  // Verifica se há mais de uma seção usada nos itens pendentes
+  const secoesUsadas = new Set(pendentes.map(i => i.secao || 'outros'));
+  const mostrarCabecalhosSecao = secoesUsadas.size > 1 || (secoesUsadas.size === 1 && !secoesUsadas.has('outros'));
 
-    card.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-        <div style="display: flex; gap: 0.75rem; align-items: flex-start; flex: 1;">
-           <button class="btn-check" data-id="${item.id}" style="background:none; border:none; color: ${comprado ? 'var(--success)' : 'var(--text-muted)'}; cursor:pointer; padding: 0;">
-             <span class="material-symbols-rounded" style="font-size: 1.8rem;">${comprado ? 'check_circle' : 'radio_button_unchecked'}</span>
-           </button>
-           <div>
-             <h4 style="${comprado ? 'text-decoration: line-through;' : ''} margin: 0 0 0.25rem 0;">${item.nome}</h4>
-             <span style="font-size: 0.85rem; color: var(--text-muted);">R$ ${preco.toFixed(2)} / ${unidade}</span>
-           </div>
-        </div>
-        <div class="item-subtotal" style="font-size: 1rem; ${comprado ? 'background-color: transparent; border-color: transparent;' : ''}">
-          R$ ${subtotal.toFixed(2)}
-        </div>
-      </div>
+  if (mostrarCabecalhosSecao) {
+    for (const secao of SECOES_MERCADO) {
+      const itensDaSecao = pendentes
+        .filter(i => (i.secao || 'outros') === secao.id)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 
-      <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-         <div class="qtd-control" style="${comprado ? 'opacity: 0.5; pointer-events: none;' : ''}">
-           <button class="btn-qtd btn-minus" data-id="${item.id}"><span class="material-symbols-rounded" style="font-size: 1.2rem;">remove</span></button>
-           <span class="qtd-value">${item.quantidade} <span style="font-size:0.7rem; color: var(--text-muted);">${unidade}</span></span>
-           <button class="btn-qtd btn-plus" data-id="${item.id}"><span class="material-symbols-rounded" style="font-size: 1.2rem;">add</span></button>
-         </div>
+      if (itensDaSecao.length === 0) continue;
 
-         <div class="item-actions-group">
-           <button class="btn-action-pill edit btn-editar" data-id="${item.id}" title="Editar"><span class="material-symbols-rounded">edit</span></button>
-           <button class="btn-action-pill delete btn-excluir" data-id="${item.id}" title="Excluir"><span class="material-symbols-rounded">delete</span></button>
-         </div>
-      </div>
-    `;
-    itensContainer.appendChild(card);
-  });
+      const header = document.createElement('div');
+      header.className = 'secao-header';
+      header.innerHTML = `<span>${secao.nome}</span><span class="secao-count">${itensDaSecao.length}</span>`;
+      itensContainer.appendChild(header);
 
-  // Check (Comprado) com Sync silenciosa
+      itensDaSecao.forEach(item => itensContainer.appendChild(criarCardItem(item)));
+    }
+  } else {
+    pendentes
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+      .forEach(item => itensContainer.appendChild(criarCardItem(item)));
+  }
+
+  if (comprados.length > 0) {
+    const headerComprados = document.createElement('div');
+    headerComprados.className = 'secao-header comprados';
+    headerComprados.innerHTML = `<span>✅ No Carrinho</span><span class="secao-count">${comprados.length}</span>`;
+    itensContainer.appendChild(headerComprados);
+
+    comprados
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+      .forEach(item => itensContainer.appendChild(criarCardItem(item)));
+  }
+
+  // Eventos: Check (com sync automática em segundo plano)
   document.querySelectorAll('.btn-check').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const id = e.currentTarget.getAttribute('data-id');
       const item = await db.itens.get(id);
       if (!item) return;
-      const novoStatus = !item.comprado;
 
-      await db.itens.update(id, { comprado: novoStatus });
+      const atualizado = { ...item, comprado: !item.comprado };
+      await db.itens.update(id, { comprado: atualizado.comprado });
       carregarDados();
-
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          await supabase.from('itens').update({ comprado: novoStatus }).eq('id', id);
-        }
-      } catch (err) {}
+      sincronizarItemSilencioso(atualizado);
     });
   });
 
-  // Botões + e -
+  // Eventos: + e - (com sync automática em segundo plano)
   document.querySelectorAll('.btn-plus').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       const id = e.currentTarget.getAttribute('data-id');
       const item = await db.itens.get(id);
+      if (!item) return;
       const passo = (item.unidade === 'kg' || item.unidade === 'L') ? 0.5 : 1;
-      await db.itens.update(id, { quantidade: parseFloat((item.quantidade + passo).toFixed(3)) });
+      const novaQtd = parseFloat((item.quantidade + passo).toFixed(3));
+      await db.itens.update(id, { quantidade: novaQtd });
       carregarDados();
+      sincronizarItemSilencioso({ ...item, quantidade: novaQtd });
     });
   });
 
@@ -231,10 +423,13 @@ function renderizarItens(itensArray) {
     btn.addEventListener('click', async (e) => {
       const id = e.currentTarget.getAttribute('data-id');
       const item = await db.itens.get(id);
+      if (!item) return;
       const passo = (item.unidade === 'kg' || item.unidade === 'L') ? 0.5 : 1;
       if (item.quantidade > passo) {
-        await db.itens.update(id, { quantidade: parseFloat((item.quantidade - passo).toFixed(3)) });
+        const novaQtd = parseFloat((item.quantidade - passo).toFixed(3));
+        await db.itens.update(id, { quantidade: novaQtd });
         carregarDados();
+        sincronizarItemSilencioso({ ...item, quantidade: novaQtd });
       } else {
         mostrarToast('Use a lixeira para remover', 'info');
       }
@@ -251,12 +446,13 @@ function renderizarItens(itensArray) {
         inputs.qtd.value = item.quantidade;
         inputs.unidade.value = item.unidade || 'un';
         inputs.preco.value = parseFloat(item.preco_unitario).toFixed(2);
+        if (inputs.secao) inputs.secao.value = item.secao || 'outros';
         abrirModalItem('Editar Produto');
       }
     });
   });
 
-  // Excluir Item (com Modal Glassmorphism)
+  // Excluir Item (com Modal Glassmorphism + Fila Offline)
   document.querySelectorAll('.btn-excluir').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       const id = e.currentTarget.getAttribute('data-id');
@@ -272,29 +468,17 @@ function renderizarItens(itensArray) {
 
       if (!confirmou) return;
 
-      await db.itens.delete(id);
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) await supabase.from('itens').delete().eq('id', id);
-      } catch (err) {}
-
+      await excluirItemComSync(id);
       mostrarToast(`"${item?.nome || 'Item'}" removido`, 'delete');
       carregarDados();
     });
   });
 }
 
-// Busca
-inputBusca.addEventListener('input', async (e) => {
-  const termo = e.target.value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const todosItens = await db.itens.where('lista_id').equals(listaId).toArray();
-  renderizarItens(todosItens.filter(item =>
-    item.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(termo)
-  ));
-});
+inputBusca.addEventListener('input', carregarDados);
 
 // ==========================================
-// 4. MODAL DE PRODUTO (FOCO + ATALHOS ENTER/ESC)
+// 5. MODAL DE PRODUTO (SALVAR + ATALHOS)
 // ==========================================
 const btnSalvarItem = document.getElementById('btn-salvar-item');
 
@@ -304,6 +488,7 @@ document.getElementById('btn-add-item').addEventListener('click', () => {
   inputs.qtd.value = 1;
   inputs.unidade.value = 'un';
   inputs.preco.value = '';
+  if (inputs.secao) inputs.secao.value = 'outros';
   abrirModalItem('Adicionar Produto');
 });
 
@@ -315,7 +500,6 @@ modalItem.addEventListener('click', (e) => {
   if (e.target === modalItem) modalItem.style.display = 'none';
 });
 
-// Salvar pressionando Enter dentro do modal
 [inputs.nome, inputs.qtd, inputs.preco].forEach(input => {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -325,7 +509,6 @@ modalItem.addEventListener('click', (e) => {
   });
 });
 
-// Fechar modais com Escape
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (modalItem.style.display === 'flex') modalItem.style.display = 'none';
@@ -341,24 +524,30 @@ btnSalvarItem.addEventListener('click', async () => {
     nome,
     quantidade: parseFloat(inputs.qtd.value) || 1,
     unidade: inputs.unidade.value,
-    preco_unitario: parseFloat(inputs.preco.value) || 0
+    preco_unitario: parseFloat(inputs.preco.value) || 0,
+    secao: inputs.secao ? inputs.secao.value : 'outros'
   };
 
+  let itemSalvo;
   if (itemEmEdicaoId) {
     await db.itens.update(itemEmEdicaoId, payload);
+    itemSalvo = await db.itens.get(itemEmEdicaoId);
     mostrarToast(`"${nome}" atualizado!`, 'success');
   } else {
-    await db.itens.add({ ...payload, id: generateUUID(), lista_id: listaId, comprado: false, user_id: 'local' });
+    itemSalvo = { ...payload, id: generateUUID(), lista_id: listaId, comprado: false, user_id: 'local' };
+    await db.itens.add(itemSalvo);
     mostrarToast(`"${nome}" adicionado à lista!`, 'success');
   }
 
   modalItem.style.display = 'none';
   itemEmEdicaoId = null;
-  carregarDados();
+  await carregarDados();
+  atualizarHistoricoProdutos();
+  sincronizarItemSilencioso(itemSalvo);
 });
 
 // ==========================================
-// 5. MENU FAB, VOZ E CÂMERA OCR (DIRETO NO MODAL)
+// 6. MENU FAB, VOZ E CÂMERA OCR
 // ==========================================
 const fabContainer = document.getElementById('fab-container');
 const btnFabToggle = document.getElementById('btn-fab-toggle');
@@ -377,7 +566,6 @@ document.querySelectorAll('.fab-menu .fab-action').forEach(btn => {
   btn.addEventListener('click', () => fabContainer.classList.remove('active'));
 });
 
-// Voz
 const btnMic = document.getElementById('btn-mic');
 if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -393,11 +581,16 @@ if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
 
   recognition.onresult = (event) => {
     const transcricao = event.results[0][0].transcript;
+    const nomeReconhecido = transcricao.charAt(0).toUpperCase() + transcricao.slice(1);
+    const historico = historicoProdutos.get(normalizarTexto(nomeReconhecido));
+
     itemEmEdicaoId = null;
-    inputs.nome.value = transcricao.charAt(0).toUpperCase() + transcricao.slice(1);
+    inputs.nome.value = nomeReconhecido;
     inputs.qtd.value = 1;
-    inputs.unidade.value = 'un';
-    inputs.preco.value = '';
+    inputs.unidade.value = historico?.unidade || 'un';
+    inputs.preco.value = historico?.preco > 0 ? historico.preco.toFixed(2) : '';
+    if (inputs.secao) inputs.secao.value = historico?.secao || 'outros';
+
     abrirModalItem('Adicionar (Por Voz)', 'preco');
     mostrarToast('Produto reconhecido!', 'success');
   };
@@ -407,7 +600,6 @@ if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
   btnMic.style.display = 'none';
 }
 
-// Câmera OCR (Zero prompt() — preenche o modal direto)
 const inputCamera = document.getElementById('input-camera');
 if (inputCamera) {
   inputCamera.addEventListener('change', async (e) => {
@@ -418,7 +610,6 @@ if (inputCamera) {
 
     try {
       if (!window.Tesseract) throw new Error('Tesseract não carregado.');
-
       const { data: { text } } = await Tesseract.recognize(file, 'por');
 
       const priceMatch = text.match(/(?:R\$\s*)?(\d+[\.,]\d{2})/);
@@ -433,17 +624,19 @@ if (inputCamera) {
         }
       }
 
-      // Detecta unidade aproximada na etiqueta
       let unidadeDetectada = 'un';
       if (/\bkg\b|quilo/i.test(text)) unidadeDetectada = 'kg';
       else if (/\b\d+\s*l\b|litro/i.test(text)) unidadeDetectada = 'L';
       else if (/\b\d+\s*g\b/i.test(text)) unidadeDetectada = 'g';
+
+      const historico = historicoProdutos.get(normalizarTexto(nomeIdentificado));
 
       itemEmEdicaoId = null;
       inputs.nome.value = nomeIdentificado;
       inputs.qtd.value = 1;
       inputs.unidade.value = unidadeDetectada;
       inputs.preco.value = precoIdentificado > 0 ? precoIdentificado.toFixed(2) : '';
+      if (inputs.secao) inputs.secao.value = historico?.secao || 'outros';
 
       abrirModalItem('Confirmar Etiqueta (OCR)', nomeIdentificado ? 'preco' : 'nome');
       mostrarToast('Etiqueta lida! Revise e salve.', 'success');
@@ -457,7 +650,7 @@ if (inputCamera) {
 }
 
 // ==========================================
-// 6. CALCULADORA + COMPARADOR "QUAL COMPENSA MAIS?"
+// 7. CALCULADORA + COMPARADOR
 // ==========================================
 const modalCalculadora = document.getElementById('modal-calculadora');
 const calcDisplay = document.getElementById('calc-display');
@@ -467,7 +660,6 @@ document.getElementById('btn-open-calc').addEventListener('click', () => modalCa
 document.getElementById('btn-close-calc').addEventListener('click', () => modalCalculadora.style.display = 'none');
 modalCalculadora.addEventListener('click', (e) => { if (e.target === modalCalculadora) modalCalculadora.style.display = 'none'; });
 
-// Troca de abas
 document.querySelectorAll('.calc-tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.calc-tab-btn').forEach(b => b.classList.remove('active'));
@@ -497,7 +689,7 @@ document.querySelectorAll('.calc-btn').forEach(btn => {
         const res = new Function('return ' + expressaoCalc)();
         expressaoCalc = Number.isInteger(res) ? res.toString() : res.toFixed(2);
         calcDisplay.textContent = expressaoCalc;
-      } catch (err) {
+      } catch {
         calcDisplay.textContent = 'Erro';
         expressaoCalc = '';
       }
@@ -517,7 +709,6 @@ document.getElementById('btn-usar-valor').addEventListener('click', () => {
   }
 });
 
-// Lógica do Comparador
 const compInputs = {
   precoA: document.getElementById('comp-preco-a'),
   qtdA: document.getElementById('comp-qtd-a'),
@@ -542,19 +733,19 @@ function normalizarUnidade(qtd, un) {
 }
 
 function atualizarComparador() {
-  const pA = parseFloat(compInputs.precoA.value);
-  const qA = parseFloat(compInputs.qtdA.value);
-  const pB = parseFloat(compInputs.precoB.value);
-  const qB = parseFloat(compInputs.qtdB.value);
+  const pA = parseFloat(compInputs.precoA?.value);
+  const qA = parseFloat(compInputs.qtdA?.value);
+  const pB = parseFloat(compInputs.precoB?.value);
+  const qB = parseFloat(compInputs.qtdB?.value);
 
-  compInputs.boxA.classList.remove('winner');
-  compInputs.boxB.classList.remove('winner');
-  compInputs.resultado.classList.remove('warn');
-  compInputs.btnUsar.style.display = 'none';
+  compInputs.boxA?.classList.remove('winner');
+  compInputs.boxB?.classList.remove('winner');
+  compInputs.resultado?.classList.remove('warn');
+  if (compInputs.btnUsar) compInputs.btnUsar.style.display = 'none';
   precoVencedorComparador = 0;
 
   if (!pA || !qA || !pB || !qB) {
-    compInputs.resultado.textContent = 'Preencha os dois produtos para descobrir qual compensa mais.';
+    if (compInputs.resultado) compInputs.resultado.textContent = 'Preencha os dois produtos para descobrir qual compensa mais.';
     return;
   }
 
@@ -604,7 +795,7 @@ compInputs.btnUsar?.addEventListener('click', () => {
 });
 
 // ==========================================
-// 7. NUVEM BLINDADA, IMPORTAÇÃO E COMPARTILHAMENTO
+// 8. NUVEM BLINDADA (COM OUTBOX), IMPORT E SHARE
 // ==========================================
 document.getElementById('btn-sincronizar').addEventListener('click', async () => {
   const iconeSync = document.getElementById('btn-sincronizar').querySelector('span');
@@ -615,30 +806,39 @@ document.getElementById('btn-sincronizar').addEventListener('click', async () =>
     iconeSync.style.animation = 'spin 1s linear infinite';
     const userId = session.user.id;
 
+    // 1. Processa exclusões offline pendentes ANTES de puxar da nuvem
+    await processarFilaOffline();
+
+    // 2. Envia lista e itens locais
     const listaLocal = await db.listas.get(listaId);
     if (listaLocal) {
-      const { error: errLista } = await supabase.from('listas').upsert({ ...listaLocal, orcamento: parseFloat(listaLocal.orcamento) || 0, user_id: userId });
+      const { error: errLista } = await supabase.from('listas').upsert(formatarPayloadLista(listaLocal, userId));
       if (errLista) throw new Error(errLista.message);
     }
 
     const itensLocais = await db.itens.where('lista_id').equals(listaId).toArray();
     if (itensLocais.length > 0) {
-      const payloadItens = itensLocais.map(i => ({ ...i, preco_unitario: parseFloat(i.preco_unitario) || 0, unidade: i.unidade || 'un', user_id: userId }));
+      const payloadItens = itensLocais.map(i => formatarPayloadItem(i, userId));
       const { error: errItens } = await supabase.from('itens').upsert(payloadItens);
       if (errItens) throw new Error(errItens.message);
     }
 
+    // 3. Baixa estado consolidado da nuvem
     const { data: itensNuvem, error: errSelect } = await supabase.from('itens').select('*').eq('lista_id', listaId);
     if (errSelect) throw new Error(errSelect.message);
 
     if (itensNuvem) {
       await db.itens.where('lista_id').equals(listaId).delete();
-      await db.itens.bulkAdd(itensNuvem);
+      if (itensNuvem.length > 0) {
+        await db.itens.bulkAdd(itensNuvem.map(i => ({ ...i, unidade: i.unidade || 'un', secao: i.secao || 'outros' })));
+      }
     }
 
     mostrarToast('Sincronizado!', 'success');
-    carregarDados();
+    await carregarDados();
+    atualizarHistoricoProdutos();
   } catch (error) {
+    console.error(error);
     mostrarToast('Falha na Sync. Dados locais seguros.', 'error');
   } finally {
     iconeSync.style.animation = '';
@@ -652,12 +852,23 @@ if (inputImportar) {
     if (!file) return;
     const extensao = file.name.split('.').pop().toLowerCase();
     try {
+      const novosItens = [];
       if (extensao === 'txt' || extensao === 'csv') {
         const texto = await file.text();
         for (const linha of texto.split('\n')) {
           if (linha.trim() === '') continue;
           const partes = linha.split(',');
-          await db.itens.add({ id: generateUUID(), lista_id: listaId, nome: partes[0].trim(), quantidade: parseInt(partes[1]) || 1, preco_unitario: parseFloat(partes[2]) || 0, comprado: false, unidade: 'un', user_id: 'local' });
+          novosItens.push({
+            id: generateUUID(),
+            lista_id: listaId,
+            nome: partes[0].trim(),
+            quantidade: parseFloat(partes[1]) || 1,
+            preco_unitario: parseFloat(partes[2]) || 0,
+            comprado: false,
+            unidade: 'un',
+            secao: 'outros',
+            user_id: 'local'
+          });
         }
       } else {
         const buffer = await file.arrayBuffer();
@@ -666,12 +877,26 @@ if (inputImportar) {
         for (const linha of dados) {
           const nome = linha.Nome || linha.nome || linha.Produto || linha.produto;
           if (!nome) continue;
-          await db.itens.add({ id: generateUUID(), lista_id: listaId, nome: String(nome), quantidade: parseInt(linha.Qtd || linha.Quantidade || 1), preco_unitario: parseFloat(linha.Preco || linha.Valor || 0), comprado: false, unidade: linha.Unidade || 'un', user_id: 'local' });
+          novosItens.push({
+            id: generateUUID(),
+            lista_id: listaId,
+            nome: String(nome),
+            quantidade: parseFloat(linha.Qtd || linha.Quantidade || 1),
+            preco_unitario: parseFloat(linha.Preco || linha.Valor || 0),
+            comprado: false,
+            unidade: linha.Unidade || 'un',
+            secao: linha.Secao || linha.secao || 'outros',
+            user_id: 'local'
+          });
         }
+      }
+      if (novosItens.length > 0) {
+        await db.itens.bulkAdd(novosItens);
+        for (const item of novosItens) sincronizarItemSilencioso(item);
       }
       mostrarToast('Mesclado com sucesso!', 'success');
       carregarDados();
-    } catch (error) {
+    } catch {
       mostrarToast('Erro ao importar', 'error');
     }
     e.target.value = '';
@@ -684,6 +909,7 @@ if (btnShare) {
     const lista = await db.listas.get(listaId);
     const itens = await db.itens.where('lista_id').equals(listaId).toArray();
     if (itens.length === 0) return mostrarToast('Lista vazia!', 'error');
+
     let texto = `🛒 *${lista.nome}*\n_Orçamento: R$ ${parseFloat(lista.orcamento).toFixed(2)}_\n\n`;
     let total = 0;
     itens.forEach(item => {
@@ -693,11 +919,20 @@ if (btnShare) {
     });
     texto += `\n💰 *Total Estimado: R$ ${total.toFixed(2)}*\n\n_Gerado via Smart List_`;
     if (navigator.share) {
-      try { await navigator.share({ title: 'Smart List', text: texto }); } catch (err) {}
+      try { await navigator.share({ title: 'Smart List', text: texto }); } catch {}
     } else {
       window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(texto)}`, '_blank');
     }
   });
 }
 
+// ==========================================
+// 9. INICIALIZAÇÃO + REALTIME + ONLINE LISTENER
+// ==========================================
 carregarDados();
+atualizarHistoricoProdutos();
+iniciarListenerOnline(() => carregarDados());
+assinarRealtimeLista(listaId, () => {
+  carregarDados();
+  atualizarHistoricoProdutos();
+});
