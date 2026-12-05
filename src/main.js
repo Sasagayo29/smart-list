@@ -334,34 +334,73 @@ if (inputImportDashboard) {
   });
 }
 
-// Lógica de Sincronização Global
+// Lógica de Sincronização Global (BLINDADA)
 btnBaixarNuvem.addEventListener('click', async () => {
   const icone = btnBaixarNuvem.querySelector('span');
   try {
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return window.location.href = '/login.html'; 
+    if (!session) return window.location.href = '/login.html';
 
     icone.style.animation = 'spin 1s linear infinite';
     const userId = session.user.id;
     const listasLocais = await db.listas.toArray();
     const itensLocais = await db.itens.toArray();
 
-    if (listasLocais.length > 0) await supabase.from('listas').upsert(listasLocais.map(l => ({ ...l, orcamento: parseFloat(l.orcamento)||0, user_id: userId })));
-    if (itensLocais.length > 0) await supabase.from('itens').upsert(itensLocais.map(i => ({ ...i, preco_unitario: parseFloat(i.preco_unitario)||0, user_id: userId })));
+    // 1. ENVIA AS LISTAS (com verificação de erro)
+    if (listasLocais.length > 0) {
+      const { error: errListas } = await supabase
+        .from('listas')
+        .upsert(listasLocais.map(l => ({
+          ...l,
+          orcamento: parseFloat(l.orcamento) || 0,
+          user_id: userId
+        })));
+      if (errListas) throw new Error('Falha ao enviar listas: ' + errListas.message);
+    }
 
-    const [{ data: listasNuvem }, { data: itensNuvem }] = await Promise.all([
+    // 2. ENVIA OS ITENS (com verificação de erro e unidade)
+    if (itensLocais.length > 0) {
+      const { error: errItens } = await supabase
+        .from('itens')
+        .upsert(itensLocais.map(i => ({
+          ...i,
+          preco_unitario: parseFloat(i.preco_unitario) || 0,
+          unidade: i.unidade || 'un',
+          user_id: userId
+        })));
+      if (errItens) throw new Error('Falha ao enviar itens: ' + errItens.message);
+    }
+
+    // 3. BAIXA DA NUVEM (com verificação de erro)
+    const [resListas, resItens] = await Promise.all([
       supabase.from('listas').select('*').eq('user_id', userId),
       supabase.from('itens').select('*').eq('user_id', userId)
     ]);
 
-    await db.listas.clear(); await db.itens.clear();
-    if (listasNuvem?.length) await db.listas.bulkAdd(listasNuvem);
-    if (itensNuvem?.length) await db.itens.bulkAdd(itensNuvem);
+    if (resListas.error) throw new Error('Falha ao baixar listas: ' + resListas.error.message);
+    if (resItens.error) throw new Error('Falha ao baixar itens: ' + resItens.error.message);
+
+    const listasNuvem = resListas.data || [];
+    const itensNuvem = resItens.data || [];
+
+    // 4. TRAVA ANTI-APAGÃO: nunca limpa o celular se a nuvem vier vazia tendo dados locais
+    if (listasLocais.length > 0 && listasNuvem.length === 0) {
+      throw new Error('Proteção ativada: a nuvem retornou vazia. Dados locais preservados.');
+    }
+
+    await db.listas.clear();
+    await db.itens.clear();
+    if (listasNuvem.length > 0) await db.listas.bulkAdd(listasNuvem);
+    if (itensNuvem.length > 0) await db.itens.bulkAdd(itensNuvem);
 
     carregarListas();
     mostrarToast('Sincronização completa!', 'success');
-  } catch (error) { mostrarToast('Erro ao comunicar com a nuvem.', 'error'); } 
-  finally { icone.style.animation = ''; }
+  } catch (error) {
+    console.error('Erro na sincronização global:', error);
+    mostrarToast('Falha na nuvem. Seus dados locais estão seguros.', 'error');
+  } finally {
+    icone.style.animation = '';
+  }
 });
 
 carregarListas();
