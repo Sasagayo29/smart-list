@@ -1,6 +1,6 @@
 import { db, generateUUID } from './db.js';
 import { supabase } from './supabase.js';
-import { mostrarToast } from './utils.js';
+import { mostrarToast, confirmarAcao } from './utils.js';
 import * as XLSX from 'xlsx'; 
 
 const btnNovaLista = document.getElementById('btn-nova-lista');
@@ -235,21 +235,34 @@ function vincularAcoesListas() {
   // Exclusão com Inteligência da Nuvem Garantida
   document.querySelectorAll('.btn-excluir-lista').forEach(btn => {
     btn.addEventListener('click', async (e) => {
-       e.stopPropagation();
-       if(confirm('Excluir esta lista e todos os seus produtos?')) {
-          const id = e.currentTarget.getAttribute('data-id');
-          await db.itens.where('lista_id').equals(id).delete();
-          await db.listas.delete(id);
-          try {
-             const { data: { session } } = await supabase.auth.getSession();
-             if (session) {
-                await supabase.from('itens').delete().eq('lista_id', id);
-                await supabase.from('listas').delete().eq('id', id);
-             }
-          } catch (err) { console.log('Apagado apenas localmente.'); }
-          mostrarToast('Lista excluída!', 'success');
-          carregarListas();
-       }
+      e.stopPropagation();
+      const id = e.currentTarget.getAttribute('data-id');
+      const lista = await db.listas.get(id);
+
+      const confirmou = await confirmarAcao({
+        titulo: 'Excluir lista?',
+        mensagem: `A lista "${lista?.nome || 'selecionada'}" e todos os seus produtos serão removidos.`,
+        textoConfirmar: 'Excluir',
+        textoCancelar: 'Cancelar',
+        tipo: 'danger'
+      });
+
+      if (!confirmou) return;
+
+      await db.itens.where('lista_id').equals(id).delete();
+      await db.listas.delete(id);
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session) {
+          await supabase.from('itens').delete().eq('lista_id', id);
+          await supabase.from('listas').delete().eq('id', id);
+        }
+      } catch (err) {
+        console.log('Apagado apenas localmente.');
+      }
+
+      mostrarToast(`Lista "${lista?.nome || ''}" excluída`, 'delete');
+      carregarListas();
     });
   });
 

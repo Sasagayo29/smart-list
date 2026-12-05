@@ -1,6 +1,6 @@
 import { db, generateUUID } from './db.js';
 import { supabase } from './supabase.js';
-import { mostrarToast } from './utils.js';
+import { mostrarToast, confirmarAcao } from './utils.js';
 import * as XLSX from 'xlsx'; 
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -159,16 +159,27 @@ function renderizarItens(itensArray) {
 
   document.querySelectorAll('.btn-excluir').forEach(btn => {
     btn.addEventListener('click', async (e) => {
-      if (confirm('Excluir este item?')) { 
-        const id = e.currentTarget.getAttribute('data-id');
-        await db.itens.delete(id); 
-        try {
-           const { data: { session } } = await supabase.auth.getSession();
-           if (session) await supabase.from('itens').delete().eq('id', id);
-        } catch (err) {}
-        mostrarToast('Removido', 'success'); 
-        carregarDados(); 
-      }
+      const id = e.currentTarget.getAttribute('data-id');
+      const item = await db.itens.get(id);
+
+      const confirmou = await confirmarAcao({
+        titulo: 'Excluir produto?',
+        mensagem: `Remover "${item?.nome || 'este item'}" da sua lista?`,
+        textoConfirmar: 'Excluir',
+        textoCancelar: 'Cancelar',
+        tipo: 'danger'
+      });
+
+      if (!confirmou) return;
+
+      await db.itens.delete(id);
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session) await supabase.from('itens').delete().eq('id', id);
+      } catch (err) {}
+
+      mostrarToast(`"${item?.nome || 'Item'}" removido`, 'delete');
+      carregarDados();
     });
   });
 } // Fim da função renderizarItens
@@ -191,15 +202,27 @@ document.getElementById('btn-add-item').addEventListener('click', () => {
 document.getElementById('btn-fechar-modal-item').addEventListener('click', () => { modalItem.style.display = 'none'; });
 
 document.getElementById('btn-salvar-item').addEventListener('click', async () => {
-  const nome = inputs.nome.value;
-  if (!nome) return mostrarToast('Insira o nome!', 'error');
-  
-  const payload = { nome, quantidade: parseFloat(inputs.qtd.value) || 1, unidade: inputs.unidade.value, preco_unitario: parseFloat(inputs.preco.value) || 0 };
+  const nome = inputs.nome.value.trim();
+  if (!nome) return mostrarToast('Insira o nome do produto!', 'error');
 
-  if (itemEmEdicaoId) await db.itens.update(itemEmEdicaoId, payload);
-  else await db.itens.add({ ...payload, id: generateUUID(), lista_id: listaId, comprado: false, user_id: 'local' });
-  
-  modalItem.style.display = 'none'; itemEmEdicaoId = null; carregarDados();
+  const payload = {
+    nome,
+    quantidade: parseFloat(inputs.qtd.value) || 1,
+    unidade: inputs.unidade.value,
+    preco_unitario: parseFloat(inputs.preco.value) || 0
+  };
+
+  if (itemEmEdicaoId) {
+    await db.itens.update(itemEmEdicaoId, payload);
+    mostrarToast(`"${nome}" atualizado!`, 'success');
+  } else {
+    await db.itens.add({ ...payload, id: generateUUID(), lista_id: listaId, comprado: false, user_id: 'local' });
+    mostrarToast(`"${nome}" adicionado à lista!`, 'success');
+  }
+
+  modalItem.style.display = 'none';
+  itemEmEdicaoId = null;
+  carregarDados();
 });
 
 // Menu FAB
