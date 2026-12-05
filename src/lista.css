@@ -260,3 +260,171 @@
   background-color: rgba(244, 63, 94, 0.1);
   border-color: rgba(244, 63, 94, 0.2);
 }
+
+/* =========================================
+   ILHA DINÂMICA: CARRINHO, ORÇAMENTO E WAKE LOCK
+   ========================================= */
+.content-area {
+  padding-top: 105px;
+}
+
+.unified-island {
+  position: relative;
+  overflow: hidden;
+  padding: 0.45rem 0.55rem 0.6rem 0.55rem;
+}
+
+.island-subinfo {
+  font-size: 0.7rem;
+  color: #94a3b8;
+  font-weight: 500;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+.island-subinfo.over-budget {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.island-budget-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.island-budget-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--success);
+  transition: width 0.35s ease, background-color 0.35s ease;
+}
+
+.island-icon.wakelock-active {
+  background-color: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.35);
+}
+
+@media (max-width: 768px) {
+  .island-icon { width: 32px; height: 32px; }
+  .island-actions { gap: 0.18rem; padding: 0.2rem; }
+}
+
+/* =========================================
+   ABAS DA CALCULADORA E COMPARADOR DE PREÇOS
+   ========================================= */
+.calc-tabs {
+  display: flex;
+  gap: 0.5rem;
+  background: var(--bg-main);
+  padding: 0.3rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  margin-bottom: 1.25rem;
+}
+
+.calc-tab-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 0.88rem;
+  padding: 0.6rem 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.calc-tab-btn.active {
+  background: var(--primary-color);
+  color: #ffffff;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.compare-box {
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  transition: var(--transition);
+}
+
+.compare-box.winner {
+  border-color: var(--success);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.compare-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.compare-box.winner .compare-label {
+  color: var(--success);
+}
+
+.compare-box input,
+.compare-box select {
+  width: 100%;
+  padding: 0.6rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 0.92rem;
+  outline: none;
+}
+
+.compare-box input:focus,
+.compare-box select:focus {
+  border-color: var(--primary-color);
+}
+
+.compare-row {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.compare-row select {
+  width: 62px;
+  flex-shrink: 0;
+  padding: 0.6rem 0.3rem;
+}
+
+.compare-result {
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.compare-result strong {
+  color: var(--success);
+}
+
+.compare-result.warn {
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #f59e0b;
+}

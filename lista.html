@@ -27,20 +27,35 @@
       <main class="main-content">
         <div class="dynamic-island-container">
           <div class="dynamic-island unified-island">
-            <button class="island-icon" id="btn-voltar-ilha" title="Voltar"><span class="material-symbols-rounded">arrow_back_ios_new</span></button>
+            <button class="island-icon" id="btn-voltar-ilha" title="Voltar">
+              <span class="material-symbols-rounded">arrow_back_ios_new</span>
+            </button>
+
             <div class="island-center">
               <span class="island-title" id="nome-lista-ilha">Carregando...</span>
               <span class="island-total" id="total-lista-ilha">R$ 0.00</span>
+              <span class="island-subinfo" id="resumo-carrinho-ilha">🛒 R$ 0.00 • 0/0</span>
             </div>
-            
-            <!-- 🌟 GESTÃO DA LISTA (Ilha Dinâmica) 🌟 -->
+
             <div class="island-actions">
+              <button class="island-icon secondary" id="btn-wakelock" title="Manter tela acesa">
+                <span class="material-symbols-rounded">lightbulb</span>
+              </button>
               <label class="island-icon secondary" title="Importar Planilha/TXT" style="margin: 0;">
                 <input type="file" id="input-importar" accept=".txt, .csv, .xlsx, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display: none;">
                 <span class="material-symbols-rounded">upload_file</span>
               </label>
-              <button class="island-icon secondary" id="btn-share" title="Exportar"><span class="material-symbols-rounded">share</span></button>
-              <button class="island-icon secondary" id="btn-sincronizar" title="Sincronizar"><span class="material-symbols-rounded">sync</span></button>
+              <button class="island-icon secondary" id="btn-share" title="Exportar">
+                <span class="material-symbols-rounded">share</span>
+              </button>
+              <button class="island-icon secondary" id="btn-sincronizar" title="Sincronizar">
+                <span class="material-symbols-rounded">sync</span>
+              </button>
+            </div>
+
+            <!-- Barra fina de orçamento colada na base da Ilha -->
+            <div class="island-budget-bar" id="island-budget-bar" style="display: none;">
+              <div class="island-budget-fill" id="island-budget-fill"></div>
             </div>
           </div>
         </div>
@@ -116,31 +131,88 @@
     <div class="modal-overlay" id="modal-calculadora" style="display: none; align-items: flex-end;">
       <div class="calc-container">
         <div class="calc-header">
-          <h3 style="color: var(--primary-color);">Calculadora</h3>
-          <button class="btn-icon" id="btn-close-calc" style="color: var(--text-muted);"><span class="material-symbols-rounded">close</span></button>
+          <h3 style="color: var(--primary-color);">Ferramentas de Preço</h3>
+          <button class="btn-icon" id="btn-close-calc" style="color: var(--text-muted);">
+            <span class="material-symbols-rounded">close</span>
+          </button>
         </div>
-        <div class="calc-display" id="calc-display">0</div>
-        <div class="calc-grid">
-          <button class="calc-btn btn-clear" data-action="clear">C</button>
-          <button class="calc-btn btn-op" data-action="delete">⌫</button>
-          <button class="calc-btn btn-op" data-action="operator" data-val="/">÷</button>
-          <button class="calc-btn btn-op" data-action="operator" data-val="*">×</button>
-          <button class="calc-btn" data-action="number" data-val="7">7</button>
-          <button class="calc-btn" data-action="number" data-val="8">8</button>
-          <button class="calc-btn" data-action="number" data-val="9">9</button>
-          <button class="calc-btn btn-op" data-action="operator" data-val="-">-</button>
-          <button class="calc-btn" data-action="number" data-val="4">4</button>
-          <button class="calc-btn" data-action="number" data-val="5">5</button>
-          <button class="calc-btn" data-action="number" data-val="6">6</button>
-          <button class="calc-btn btn-op" data-action="operator" data-val="+">+</button>
-          <button class="calc-btn" data-action="number" data-val="1">1</button>
-          <button class="calc-btn" data-action="number" data-val="2">2</button>
-          <button class="calc-btn" data-action="number" data-val="3">3</button>
-          <button class="calc-btn btn-equal" data-action="calculate" style="grid-row: span 2;">=</button>
-          <button class="calc-btn" data-action="number" data-val="0" style="grid-column: span 2;">0</button>
-          <button class="calc-btn" data-action="number" data-val=".">.</button>
+
+        <!-- Abas: Calculadora | Qual compensa mais? -->
+        <div class="calc-tabs">
+          <button type="button" class="calc-tab-btn active" data-tab="calc">Calculadora</button>
+          <button type="button" class="calc-tab-btn" data-tab="compare">Qual compensa mais?</button>
         </div>
-        <button class="btn-primary" id="btn-usar-valor" style="width: 100%; margin-top: 1.5rem; background-color: var(--success); color: #000;">Usar Valor (R$)</button>
+
+        <!-- ABA 1: CALCULADORA -->
+        <div id="tab-calc">
+          <div class="calc-display" id="calc-display">0</div>
+          <div class="calc-grid">
+            <button class="calc-btn btn-clear" data-action="clear">C</button>
+            <button class="calc-btn btn-op" data-action="delete">⌫</button>
+            <button class="calc-btn btn-op" data-action="operator" data-val="/">÷</button>
+            <button class="calc-btn btn-op" data-action="operator" data-val="*">×</button>
+            <button class="calc-btn" data-action="number" data-val="7">7</button>
+            <button class="calc-btn" data-action="number" data-val="8">8</button>
+            <button class="calc-btn" data-action="number" data-val="9">9</button>
+            <button class="calc-btn btn-op" data-action="operator" data-val="-">-</button>
+            <button class="calc-btn" data-action="number" data-val="4">4</button>
+            <button class="calc-btn" data-action="number" data-val="5">5</button>
+            <button class="calc-btn" data-action="number" data-val="6">6</button>
+            <button class="calc-btn btn-op" data-action="operator" data-val="+">+</button>
+            <button class="calc-btn" data-action="number" data-val="1">1</button>
+            <button class="calc-btn" data-action="number" data-val="2">2</button>
+            <button class="calc-btn" data-action="number" data-val="3">3</button>
+            <button class="calc-btn btn-equal" data-action="calculate" style="grid-row: span 2;">=</button>
+            <button class="calc-btn" data-action="number" data-val="0" style="grid-column: span 2;">0</button>
+            <button class="calc-btn" data-action="number" data-val=".">.</button>
+          </div>
+          <button class="btn-primary" id="btn-usar-valor" style="width: 100%; margin-top: 1.25rem; background-color: var(--success); color: #000;">
+            Usar Valor (R$)
+          </button>
+        </div>
+
+        <!-- ABA 2: COMPARADOR DE EMBALAGENS -->
+        <div id="tab-compare" style="display: none;">
+          <div class="compare-grid">
+            <div class="compare-box" id="compare-box-a">
+              <span class="compare-label">Opção A</span>
+              <input type="number" id="comp-preco-a" placeholder="Preço (R$)" step="any" min="0">
+              <div class="compare-row">
+                <input type="number" id="comp-qtd-a" placeholder="Qtd" step="any" min="0">
+                <select id="comp-un-a">
+                  <option value="g">g</option>
+                  <option value="kg">kg</option>
+                  <option value="ml">ml</option>
+                  <option value="L">L</option>
+                  <option value="un">un</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="compare-box" id="compare-box-b">
+              <span class="compare-label">Opção B</span>
+              <input type="number" id="comp-preco-b" placeholder="Preço (R$)" step="any" min="0">
+              <div class="compare-row">
+                <input type="number" id="comp-qtd-b" placeholder="Qtd" step="any" min="0">
+                <select id="comp-un-b">
+                  <option value="g">g</option>
+                  <option value="kg">kg</option>
+                  <option value="ml">ml</option>
+                  <option value="L">L</option>
+                  <option value="un">un</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="compare-result" id="comp-resultado">
+            Preencha os dois produtos para descobrir qual compensa mais.
+          </div>
+
+          <button class="btn-primary" id="btn-usar-vencedor" style="width: 100%; margin-top: 1rem; background-color: var(--success); color: #000; display: none;">
+            Usar Preço Vencedor (R$)
+          </button>
+        </div>
       </div>
     </div>
     
