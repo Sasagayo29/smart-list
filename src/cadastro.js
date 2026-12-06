@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { mostrarToast } from './utils.js';
 
 const inputEmail = document.getElementById('input-email-cad');
 const inputSenha = document.getElementById('input-senha-cad');
@@ -10,17 +11,28 @@ const msgErro = document.getElementById('msg-erro-cad');
 function mostrarErro(mensagem) {
   msgErro.textContent = mensagem;
   msgErro.style.display = 'block';
+  mostrarToast(mensagem, 'error');
 }
 
 btnVoltar.addEventListener('click', () => {
   window.location.href = '/login.html';
 });
 
+[inputEmail, inputSenha, inputSenhaConf].forEach((input) => {
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      btnCadastrar.click();
+    }
+  });
+});
+
 btnCadastrar.addEventListener('click', async () => {
-  const email = inputEmail.value;
+  msgErro.style.display = 'none';
+  const email = inputEmail.value.trim();
   const password = inputSenha.value;
   const confirmPassword = inputSenhaConf.value;
-  
+
   if (!email || !password || !confirmPassword) {
     return mostrarErro('Preencha todos os campos!');
   }
@@ -33,20 +45,27 @@ btnCadastrar.addEventListener('click', async () => {
     return mostrarErro('A senha deve ter pelo menos 6 caracteres.');
   }
 
-  // Altera o texto do botão para indicar carregamento
   const textoOriginal = btnCadastrar.textContent;
   btnCadastrar.textContent = 'Criando conta...';
   btnCadastrar.disabled = true;
-  
-  const { error } = await supabase.auth.signUp({ email, password });
-  
-  if (error) {
-    mostrarErro('Erro ao criar conta: ' + error.message);
+
+  try {
+    const { error } = await supabase.auth.signUp({ email, password });
+
+    if (error) {
+      mostrarErro('Erro ao criar conta: ' + error.message);
+      btnCadastrar.textContent = textoOriginal;
+      btnCadastrar.disabled = false;
+      return;
+    }
+
+    mostrarToast('Conta criada com sucesso! Redirecionando...', 'success');
+    setTimeout(() => {
+      window.location.href = '/';
+    }, 1000);
+  } catch {
+    mostrarErro('Sem conexão para criar a conta agora.');
     btnCadastrar.textContent = textoOriginal;
     btnCadastrar.disabled = false;
-  } else {
-    // Como desativamos a confirmação de e-mail, podemos logar o usuário ou mandar pro login direto
-    alert('Conta criada com sucesso! Redirecionando...');
-    window.location.href = '/';
   }
 });
